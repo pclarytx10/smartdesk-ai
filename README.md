@@ -2,7 +2,7 @@
 
 A first-line IT and HR help desk agent for employees. SmartDesk answers common questions from a company knowledge base, opens a support ticket when it can't answer, and lets employees check the status of tickets they've raised.
 
-> **Status:** PRD approved ([docs/PRD.md](docs/PRD.md)). Build starting; no application code yet.
+> **Status:** PRD v1.2 in review ([docs/PRD.md](docs/PRD.md)). No application code yet.
 
 ## What it will do
 
@@ -11,11 +11,12 @@ A first-line IT and HR help desk agent for employees. SmartDesk answers common q
 - **Check ticket status.** Looks up an employee's tickets by email and reports status and updates.
 - **Specialist agents.** A supervisor routes each request to IT, HR or ticketing specialist agents.
 - **Agent visualization.** A live view that shows which agent is working, which tools it calls and which documents it retrieved.
-- **Admin panel.** Manage the LLM connection (endpoint, model, key) and other runtime settings without editing code.
+- **Sign-in and roles.** Sign up with Google or email. Three roles: admin, unlimited user and limited user. Limited users get a set number of queries per rolling 24 hours.
+- **Admin panel.** Manage the LLM connection (endpoint, model, key), users, roles, query limits and other runtime settings without editing code.
 
 ## LLM
 
-SmartDesk runs against **Qwen 4 35B (Q4)**, self-hosted behind a [LiteLLM](https://docs.litellm.ai/) proxy, using its OpenAI-compatible API. Tickets go to **Jira Cloud**, with a local SQLite tracker for offline development. Connection details go in a local `.env` file, which is never committed. See [.env.example](.env.example).
+SmartDesk is hosted on **Vercel** and is reachable from the internet. It runs against **Qwen 4 35B (Q4)** (the `Qwen4_35B_Q4` model group), self-hosted behind a [LiteLLM](https://docs.litellm.ai/) proxy and reached through an API-key-protected reverse proxy over its OpenAI-compatible API. Tickets go to **Jira Cloud**, with a local SQLite tracker for offline development. In production, settings are Vercel environment variables. Locally they go in a `.env` file, which is never committed. See [.env.example](.env.example).
 
 ## Repository layout
 

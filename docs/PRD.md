@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | v1.0, approved 2026-12-10 |
+| **Status** | v1.2 draft: adds sign-in (Google and email), three roles and a daily query limit; revised for public hosting on Vercel. Open questions in section 12. |
 | **Owner** | Patrick Clary |
 | **Last updated** | 2026-12-10 |
 | **Context** | Week 10 capstone, Applied Agentic AI program (IT and HR help desk agent) |
@@ -18,6 +18,7 @@ On top of the capstone's core requirements, this build has three goals of its ow
 1. **Hybrid retrieval with measured gains.** Dense and sparse search, fused and re-ranked, with an evaluation that shows hybrid beating either method alone.
 2. **A visible multi-agent system.** A supervisor and specialist agents, plus a live **Agent View** that shows which agent is working, what it called and what it retrieved.
 3. **Runs on a self-hosted model.** The LLM is **Qwen 4 35B (Q4 quantization)** behind the user's LiteLLM proxy. Its connection settings can be managed from an **admin panel**.
+4. **Public, hosted and signed-in.** The app runs on **Vercel** and is reachable from the internet. Users sign in (Google or email) and have one of three roles: **admin**, **unlimited user** or **limited user**. It calls the home-lab LLM through the reverse proxy on the internet-facing services server, authenticated with an API key.
 
 ## 2. Problem
 
@@ -29,9 +30,9 @@ SmartDesk sits between the employee and the support team. It resolves what the d
 
 | User | Needs |
 |---|---|
-| **Employee** | Quick, correct answers. A painless way to raise a ticket. A way to check on it later. |
+| **User (limited or unlimited role)** | Signs in, then gets quick, correct answers, a painless way to raise a ticket and a way to check on it later. Limited users have a daily query allowance; unlimited users don't. |
 | **Support agent (IT or HR)** | Tickets that arrive with a clear title, description, category, priority and the employee's email. |
-| **Administrator** | Configure the LLM connection, retrieval thresholds and ticket backend. Re-index the knowledge base. See whether everything is healthy. |
+| **Administrator (admin role)** | Everything a user can do, plus: configure the LLM connection, retrieval thresholds and ticket backend; manage users, roles and query limits; re-index the knowledge base; see whether everything is healthy. |
 | **Reviewer / demo audience** | See *how* the system reached an answer: which agent, which tools, which documents. |
 
 ## 4. Goals and non-goals
@@ -45,11 +46,13 @@ SmartDesk sits between the employee and the support team. It resolves what the d
 - G6. Make the agents' work observable in real time (Agent View).
 - G7. Let an admin change the LLM and runtime settings without editing code or restarting by hand.
 - G8. Show with numbers that hybrid retrieval outperforms dense-only and sparse-only retrieval.
+- G9. Require sign-in, support Google sign-in, and enforce roles and the limited role's daily query allowance on the server.
 
 ### Non-goals (v1)
-- Employee login or SSO. Employees are identified by the email they give in the conversation.
+- Enterprise single sign-on (SAML, Okta, Entra ID) or syncing users from a company directory. v1 offers Google and email sign-in only.
 - Acting on systems directly (actually resetting a password, approving leave).
-- Multi-tenant or internet-facing deployment. v1 runs locally or on the home lab LAN.
+- Multi-tenant use. One deployment serves one fictional company.
+- Paid plans or billing. The query limit is an access control, not a subscription tier.
 - Voice, or languages other than English.
 - Fine-tuning the model.
 
@@ -115,18 +118,18 @@ Priorities: **P0** must ship · **P1** should ship · **P2** stretch.
 
 | ID | Requirement | Pri |
 |---|---|---|
-| TKT-1 | Collect before creating: **employee email** (required, format-validated), **summary** (required, one line), **description** (required; the agent drafts it from the conversation and the employee can add to it), **category** (IT or HR, inferred), **priority** (Low, Medium, High or Critical; inferred, the employee can change it). | P0 |
+| TKT-1 | Collect before creating: **employee email** (required; taken from the signed-in account, which is verified, so the agent doesn't ask for it), **summary** (required, one line), **description** (required; the agent drafts it from the conversation and the employee can add to it), **category** (IT or HR, inferred), **priority** (Low, Medium, High or Critical; inferred, the employee can change it). | P0 |
 | TKT-2 | **Human-in-the-loop:** show the full ticket and ask for explicit confirmation. Only an explicit yes creates the ticket. A no or an edit loops back. | P0 |
 | TKT-3 | After creation, reply with the ticket ID and a link. | P0 |
 | TKT-4 | Ticketing goes through an **adapter interface** with two implementations: **Jira Cloud** (REST API) and a **local SQLite tracker** for offline development and tests. The admin chooses which one is active. Category maps to a Jira label (`it` / `hr`); priority maps to Jira priority. Status checks read the Jira status and the latest comment. | P0 |
 | TKT-5 | Keep a local email → ticket ID index if the tracker can't search by email. | P1 |
-| TKT-6 | Don't ask again for an email already given in the session. | P0 |
+| TKT-6 | Never ask for an email address: the account email is used for every ticket and lookup. | P0 |
 
 ### 6.5 Ticket status (read)
 
 | ID | Requirement | Pri |
 |---|---|---|
-| STS-1 | Find the employee's tickets by email, asking for the email only if it isn't known yet. | P0 |
+| STS-1 | Find the signed-in user's tickets by their account email. Users can only see their own tickets. | P0 |
 | STS-2 | One ticket: show status (Open, In Progress, Resolved or Closed), last updated, and the latest comment from support. | P0 |
 | STS-3 | Several tickets: list them briefly (ID, summary, status) and let the employee choose one for details. The choice can be made by ID, by number in the list, or by description ("the VPN one"). | P0 |
 | STS-4 | No tickets: say so clearly and offer to create one. | P0 |
@@ -168,13 +171,63 @@ The goal is to *see* the AI working: which agent is active, what it decided, whi
 |---|---|---|
 | ADM-1 | **LLM connection:** base URL, model name and API key. Supports multiple named profiles (e.g. "Local Qwen", "Fallback") and lets the admin choose the active one. | P0 |
 | ADM-2 | **Test connection** button: sends a short prompt and a tool-call check, then shows latency, the model ID the server reports, and whether tool calling or structured output works. | P0 |
-| ADM-3 | **Secrets handling:** the key is write-only in the UI. It shows masked (`••••last4`) and is never sent back to the browser. The app never writes to `.env`; it only supplies starting values. Edits made in the panel are saved to a git-ignored SQLite settings store (`data/settings.db`). Secret values in it are encrypted (Fernet) with `SETTINGS_ENCRYPTION_KEY` from `.env`. **Precedence:** a value saved in the store overrides `.env`. "Reset to .env" removes the override. The panel shows which source each value comes from. If the encryption key is missing or wrong, the app starts with `.env` values and flags the problem on the health page. | P0 |
+| ADM-3 | **Secrets handling:** the key is write-only in the UI. It shows masked (`••••last4`) and is never sent back to the browser. The app never writes to `.env`; it only supplies starting values. Edits made in the panel are saved to the settings table in the hosted Postgres database (DEP-2), or to a git-ignored SQLite file when running locally. Secret values in it are encrypted (Fernet) with `SETTINGS_ENCRYPTION_KEY` from `.env`. **Precedence:** a value saved in the store overrides `.env`. "Reset to .env" removes the override. The panel shows which source each value comes from. If the encryption key is missing or wrong, the app starts with `.env` values and flags the problem on the health page. | P0 |
 | ADM-4 | **Runtime settings:** retrieval mode, top-K, re-rank N, confidence threshold, temperature, max agent iterations. Changes take effect on the next turn without a restart. | P0 |
 | ADM-5 | **Ticket backend:** choose local SQLite or the real tracker, enter its credentials (same secrets handling as ADM-3), and test the connection. | P0 |
 | ADM-6 | **Knowledge base:** document and chunk counts, last-indexed time, and a "Re-index now" button with progress. | P1 |
 | ADM-7 | **Health:** status of the LLM, embedding model, vector index and ticket backend. | P1 |
-| ADM-8 | The admin panel is protected by an admin password set in `.env`. It's separate from the employee chat. | P0 |
-| ADM-9 | **Audit log:** changes to settings are recorded (who, when, what changed; secret values are never logged). | P2 |
+| ADM-8 | The admin panel is available only to users with the **admin** role, checked on the server for every admin request. It's separate from the chat. | P0 |
+| ADM-9 | **Audit log:** changes to settings, roles and limits are recorded (who, when, what changed; secret values are never logged). | P1 |
+| ADM-10 | **User management:** list users (name, email, sign-in method, role, queries used in the last 24 hours, last active), change a user's role, disable or re-enable an account, and reset a user's query count. | P0 |
+| ADM-11 | **Limits:** set the limited role's allowance (queries per rolling 24 hours) and open or close new sign-ups. | P0 |
+
+### 6.9 Deployment, LLM integration and public access
+
+SmartDesk is hosted on Vercel and reachable from the internet, so it has to be stateless, keep secrets server-side and hold up against abuse from anonymous visitors. It also has to be a good neighbour on the shared home-lab model pool.
+
+| ID | Requirement | Pri |
+|---|---|---|
+| DEP-1 | Hosted on **Vercel**. FastAPI runs as a Python function serving the API and SSE streams. The static UI is served by Vercel. `main` deploys to production. Pull requests get preview deployments, protected by Vercel deployment protection. | P0 |
+| DEP-2 | **No local state.** Functions are stateless and the filesystem is temporary. Sessions (the checkpointer), the settings store, the email → ticket index, turn traces and rate-limit counters live in a **hosted Postgres** database (N1). The search index lives in a **hosted vector store** (N2). | P0 |
+| DEP-3 | **Secrets:** in production they live only in Vercel environment variables, separately for Production and Preview. `.env` is for local development only (`vercel env pull` syncs it). | P0 |
+| DEP-4 | **LLM route:** Vercel → HTTPS hostname on the services server → Caddy → Tailscale → LiteLLM. Requests carry the proxy API key (N5) and a **dedicated LiteLLM virtual key** for SmartDesk. The LiteLLM master key is never used. Keys are only ever sent from the server. | P0 |
+| DEP-5 | Vercel functions don't call out from fixed IP addresses, so the SmartDesk route on the proxy can't depend on a source-IP allowlist. It relies on key authentication instead (N5). | P0 |
+| DEP-6 | **Streaming and timeouts:** chat answers stream over SSE from one function invocation. The function's maximum duration is set (in `vercel.json`) high enough for slow local inference. The client shows progress events while it waits. | P0 |
+| DEP-7 | **Home lab offline:** if the proxy is unreachable or times out, chat shows an "assistant temporarily offline" message. The UI, Agent View history and admin panel still load, and the health page shows the outage. | P0 |
+| DEP-8 | **Function size and cold starts:** the deployed function contains no ML models (embeddings and re-ranking are remote, DEP-9), so it stays small and starts quickly. | P0 |
+| DEP-9 | **Embedding route:** Vercel → `llm.cryptographicpartners.com:8443` → Caddy → Tailscale → Infinity in the `embed` container. Caddy requires an `X-Proxy-Key` header, allows only `/embeddings`, `/rerank` and `/models`, and removes the keys from its logs. Infinity also requires its own bearer key. If the service is unreachable, KB answers fail gracefully just as in DEP-7. | P0 |
+| LLM-1 | **Model:** the `Qwen4_35B_Q4` model group on LiteLLM (Qwen4-35B-A3B). The pool has two hosts and 16 parallel slots shared with other users, and LiteLLM caps input at 120,000 tokens. | P0 |
+| LLM-2 | **Fair share:** the SmartDesk virtual key is limited well below the pool's 16 slots (proposed: 4 parallel requests, plus RPM and TPM limits) so a busy public demo can't starve other users of the pool. | P0 |
+| LLM-3 | **Session affinity:** every LLM call in a chat session sends the SmartDesk session ID in the form LiteLLM uses for session affinity. That keeps the conversation on one host and avoids re-processing the whole prompt. The exact field is confirmed in M0. | P1 |
+| LLM-4 | **Retries match the proxy:** LiteLLM already retries once and never retries a timeout. SmartDesk retries only connection errors, 429s and 5xx responses that arrive *before* the first token (up to 2 times, with backoff). It never re-sends a request that timed out or failed mid-stream. | P0 |
+| LLM-5 | **Cheap health checks:** health and Test connection use `GET /v1/models` and one tiny completion when asked. They never call LiteLLM's `/health`, which sends real completions to every deployment. Nothing polls on a timer. | P0 |
+| LLM-6 | **Thinking mode:** if the model's reasoning ("thinking") output can be switched off per request, routing and structured-output calls switch it off to save time. Final answers use whichever setting the M0 latency test favours. Reasoning text is never shown to employees, though the Agent View may show it. | P1 |
+| SEC-1 | **Sign-in required:** no anonymous use (AUTH-3). New sign-ups can be closed by the admin (ADM-11). | P0 |
+| SEC-2 | **Abuse limits** for every role, separate from the daily allowance: per-user and per-IP burst limits (for example 20 messages per 10 minutes), message-length caps, and sign-in and sign-up attempt limits. Requests over a limit get a polite refusal with no LLM call. | P0 |
+| SEC-3 | **Ticket privacy:** status lookups use the signed-in user's verified email, so users only ever see their own tickets. Lookups return only SmartDesk-created tickets in the `SD` project, showing summary, status and the latest support comment. A banner tells visitors that this is a demo and not to enter sensitive information. | P0 |
+| SEC-4 | **Ticket spam:** each session can create at most 3 tickets per day, always with the confirmation step (TKT-2). | P0 |
+| SEC-5 | **Least privilege:** the Jira token belongs to a dedicated bot account that can only create and read issues in `SD`. Agent tools have fixed, narrow parameters, and user text never becomes a JQL query or a URL. User input is treated as untrusted (prompt injection). | P0 |
+| SEC-6 | **Admin hardening:** admin access is the `admin` role, checked on the server (ROLE-8). State-changing admin requests have CSRF protection, and role and settings changes are audit-logged (ADM-9). | P0 |
+| SEC-7 | **Agent View in public:** traces are scoped to the visitor's own session. Keys, tokens and other visitors' data are redacted and never streamed. | P0 |
+| SEC-8 | **Data retention:** traces and sessions are deleted after 30 days. Logs record no personal data beyond the email the visitor typed, and secrets are always redacted. | P1 |
+
+### 6.10 Authentication, roles and query limits
+
+| ID | Requirement | Pri |
+|---|---|---|
+| AUTH-1 | **Sign-in page** with **"Continue with Google"** (OAuth) and email-and-password sign-in, plus a **sign-up** form. Email sign-ups must verify their address by email before they can use the app. | P0 |
+| AUTH-2 | Password reset by email for email-and-password accounts. Google accounts are managed by Google. | P0 |
+| AUTH-3 | **Everything requires sign-in** except the sign-in, sign-up and password-reset pages. That covers the chat, Agent View, the API, the SSE streams and the admin panel. The server checks the session on every request. | P0 |
+| AUTH-4 | Sessions use secure, HttpOnly cookies, expire after inactivity, and can be ended with **Sign out**. Disabling an account ends its sessions. | P0 |
+| AUTH-5 | The signed-in user's verified email is the identity used for tickets (TKT-1, STS-1) and is never taken from chat text. | P0 |
+| ROLE-1 | **Three roles:** `admin`, `unlimited`, `limited`. Every new sign-up is `limited`. Only an admin can change a role. | P0 |
+| ROLE-2 | **Admin:** all app functions with no query limit, plus the admin panel (section 6.8). | P0 |
+| ROLE-3 | **Unlimited user:** all app functions (chat, KB answers, ticket creation and status, Agent View) with no daily query limit. | P0 |
+| ROLE-4 | **Limited user:** all the same app functions, but at most **N queries in any rolling 24-hour period**. N is set by the admin (default 20, see N7). | P0 |
+| ROLE-5 | **What counts as a query:** each message the user sends that the assistant processes. Messages refused because of the limit don't count. A user who hits the limit while a ticket is waiting for confirmation can still answer that confirmation, so a ticket is never left half-done. | P0 |
+| ROLE-6 | **Limit feedback:** limited users see how many queries they have left. At the limit, the message box is disabled and shows when the next query becomes available. The server refuses over-limit requests with no LLM call, whatever the UI shows. | P0 |
+| ROLE-7 | **First admin:** emails listed in the `ADMIN_EMAILS` environment variable become admins when they first sign in. After that, admins manage roles in the panel. | P0 |
+| ROLE-8 | Roles and limits are enforced on the server for every request, and role changes take effect on the user's next request. | P0 |
 
 ---
 
@@ -183,24 +236,25 @@ The goal is to *see* the AI working: which agent is active, what it decided, whi
 | ID | Requirement |
 |---|---|
 | NFR-1 | **Grounding:** 0 fabricated policy facts on the evaluation set. Faithfulness ≥ 0.85. |
-| NFR-2 | **Latency** on the local model: first token within about 3 s and a full KB answer within about 15 s at p50. Routing must not add more than one extra LLM call per turn. *(Targets to confirm against the real hardware.)* |
-| NFR-3 | **Resilience:** LLM calls retry with exponential backoff (3 attempts). If the tracker is unreachable, the agent says so politely, keeps the ticket draft and suggests trying again. Nothing crashes the chat. |
-| NFR-4 | **Secrets:** no secrets in code or git. `.env` and the settings store are git-ignored, and `.env.example` documents every variable. |
-| NFR-5 | **Local-first:** with the SQLite tracker everything runs on the LAN. Embeddings and the re-ranker run locally, with no paid API calls. |
+| NFR-2 | **Latency** measured from the browser, including the Vercel → proxy → home lab hop: first token within about 4 s and a full KB answer within about 15 s at p50. Routing must not add more than one extra LLM call per turn. *(Targets to confirm in M0.)* |
+| NFR-3 | **Resilience:** LLM calls follow the retry rules in LLM-4. If the tracker is unreachable, the agent says so politely, keeps the ticket draft and suggests trying again. Nothing crashes the chat. |
+| NFR-4 | **Secrets:** no secrets in code or git. In production they live in Vercel environment variables; locally in a git-ignored `.env`. `.env.example` documents every variable. Secrets saved from the admin panel are encrypted in the database (ADM-3). |
+| NFR-5 | **No paid model APIs:** the LLM, embeddings and the re-ranker are all self-hosted. Hosted services stay on free tiers. Local development can run fully offline with FastEmbed, the SQLite tracker and a local Qdrant. |
 | NFR-6 | **Model robustness:** a quantized local model may produce invalid tool calls or JSON. Structured outputs are validated, invalid ones get one repair retry, and then the agent falls back safely (routes to a clarifying question; never creates a ticket). |
 | NFR-7 | **Code quality:** modular packages (`agents/`, `retrieval/`, `tickets/`, `api/`, `ui/`, `admin/`), type hints, lint-clean, unit tests for tools and routing, at least one end-to-end test per main flow using a fake LLM. |
-| NFR-8 | **Setup:** clone → `uv sync` → copy `.env` → `make ingest` → `make run` in under 10 minutes on a fresh machine. |
+| NFR-8 | **Setup:** locally, clone → `uv sync` → copy `.env` → `make ingest` → `make run` in under 10 minutes. In production, link the repo to Vercel, set the environment variables and push to `main`. The README documents both. |
 
-## 8. Proposed architecture
+## 8. Architecture
 
 ```mermaid
 flowchart LR
     subgraph Browser
+        LOGIN[Sign in / sign up]
         CHAT[Chat]
         VIEW[Agent View]
         ADMIN[Admin panel]
     end
-    subgraph Server [FastAPI server]
+    subgraph Vercel [Vercel: FastAPI function]
         API[Chat API + SSE stream]
         ADMAPI[Admin API]
         SUP{Supervisor}
@@ -209,24 +263,29 @@ flowchart LR
         TK[Ticket agent]
         GATE[Confidence gate]
         RET[Hybrid retriever<br/>dense + sparse → RRF → re-rank]
-        SET[(Settings store)]
-        CKPT[(Session checkpointer)]
     end
-    LLM[(LiteLLM proxy<br/>Qwen 4 35B Q4)]
-    IDX[(Vector index)]
+    subgraph Hosted [Hosted data services]
+        PG[(Postgres<br/>sessions, settings,<br/>traces, ticket index)]
+        IDX[(Vector store<br/>dense + sparse)]
+    end
+    subgraph HomeLab [Services server + home lab]
+        CADDY[Caddy reverse proxy<br/>API key]
+        LLM[(LiteLLM<br/>Qwen4_35B_Q4 pool)]
+    end
     TRK[(Ticket tracker<br/>Jira Cloud or SQLite)]
 
-    CHAT --> API --> SUP
+    LOGIN --> AUTH[(Auth service<br/>Google OAuth + email)]
+    AUTH -. session .-> API
+    CHAT --> API --> QUOTA{Role and<br/>quota check} --> SUP
     SUP --> IT & HR & TK
     IT & HR --> RET --> IDX
     IT & HR --> GATE
     GATE -- unanswerable --> TK
     TK --> TRK
-    SUP & IT & HR & TK -.-> LLM
+    SUP & IT & HR & TK -.-> CADDY -- Tailscale --> LLM
     API -. events .-> VIEW
-    ADMIN --> ADMAPI --> SET
-    SET -.-> SUP & RET & TK
-    SUP -.-> CKPT
+    ADMIN --> ADMAPI --> PG
+    SUP -.-> PG
 ```
 
 **Stack** (see the decisions in section 12):
@@ -235,19 +294,20 @@ flowchart LR
 |---|---|---|
 | Orchestration | LangGraph | Course standard. Checkpointer, interrupts for the confirmation step, and an event stream for the Agent View. |
 | LLM client | OpenAI-compatible client pointed at LiteLLM | Works with any model the proxy serves. |
-| Embeddings and sparse | FastEmbed (BGE-small dense; BM25 or SPLADE sparse) | Runs on CPU locally, no API costs. |
-| Re-ranker | FastEmbed cross-encoder (MiniLM ms-marco) | Small and runs on CPU. |
-| Vector store | Qdrant (local or embedded mode) with named dense and sparse vectors | Course standard. Hybrid queries and metadata filters are built in. |
-| API and UI | FastAPI + SSE, plain HTML/JS with an SVG agent graph | No build step. Full control over the visualization. |
-| Settings and local tickets | SQLite | Zero setup. Git-ignored. |
+| Embeddings, sparse and re-ranker | **Infinity** (self-hosted, CPU) serving `bge-base-en-v1.5` (768 dimensions) and `bge-reranker-base` through OpenAI-compatible `/embeddings` and a `/rerank` endpoint. BM25 sparse vectors are computed in Python in the app. | No model files in the Vercel function, no API costs, and about 120–130 ms per call from outside the network (measured 2026-12-10). |
+| Vector store | Proposed: **Qdrant Cloud** free tier with named dense and sparse vectors. Local Qdrant for development (N2). | Course standard. Hybrid queries and metadata filters are built in. |
+| API and UI | FastAPI + SSE on Vercel's Python runtime. Plain HTML/JS with an SVG agent graph. | No build step. Full control over the visualization. |
+| Database and auth | Proposed: **Supabase** free tier: Postgres (with LangGraph's Postgres checkpointer) plus **Supabase Auth** for Google OAuth, email sign-up, verification and password reset (N1). Roles and query counts live in app tables. SQLite and a dev sign-in stub for local development. | One service covers data and auth, and Supabase Auth handles verification and reset emails. |
+| Hosting | **Vercel**, deployed from GitHub, with preview deployments for pull requests | Public HTTPS and zero-ops deploys. |
 | Evaluation | Custom retrieval metrics + Ragas or DeepEval, with the local model as judge | Bonus marks. Same evaluation set throughout. |
 
 ## 9. Key user flows
 
 1. **Answered from the KB.** "How do I set up MFA?" → Supervisor routes to the IT agent → KB search (hybrid) → gate passes → grounded answer with citations. The Agent View shows Supervisor → IT agent → KB search → answer, and the retrieval inspector lists the chunks.
-2. **Escalated to a ticket.** "My monitor keeps flickering." → IT agent → KB search → gate fails (low re-ranker score) → "I don't have a guide for that; shall I open an IT ticket?" → yes → Ticket agent asks for email → drafts the ticket → shows it for confirmation → yes → creates it → "Ticket IT-0042 created: [link]".
-3. **Status, several tickets.** "Any update on my tickets?" → Ticket agent uses the email already known in the session → lists 3 tickets → "the VPN one" → shows status and the latest comment.
-4. **Admin switches model.** The admin opens the panel → adds a profile → Test connection → makes it active → the next chat turn uses the new model, and the Agent View shows its name.
+2. **Escalated to a ticket.** "My monitor keeps flickering." → IT agent → KB search → gate fails (low re-ranker score) → "I don't have a guide for that; shall I open an IT ticket?" → yes → Ticket agent drafts the ticket with the signed-in user's email → shows it for confirmation → yes → creates it → "Ticket IT-0042 created: [link]".
+3. **Status, several tickets.** "Any update on my tickets?" → Ticket agent looks up tickets by the signed-in user's email → lists 3 tickets → "the VPN one" → shows status and the latest comment.
+4. **Limited user reaches the limit.** A limited user signs in with Google, asks questions, and the counter shows "3 left today". After the 20th query the message box is disabled with "Your next query is available at 14:05". An admin promotes them to unlimited in the panel, and their next message goes through.
+5. **Admin switches model.** The admin opens the panel → adds a profile → Test connection → makes it active → the next chat turn uses the new model, and the Agent View shows its name.
 
 ## 10. Evaluation plan and success metrics
 
@@ -267,33 +327,47 @@ Results are written to `eval/results/` and summarized in the README with a compa
 
 | # | Milestone | Done when |
 |---|---|---|
-| M0 | Repo, PRD approved, environment and `.env` working against LiteLLM | Test-connection script passes |
+| M0 | Repo, PRD approved, local environment, and a **skeleton deployed to Vercel** that reaches LiteLLM through the proxy with the SmartDesk keys | Test connection passes locally and from Vercel. Tool calling, session affinity, thinking toggle, round-trip latency and function size are measured and recorded. |
 | M1 | Knowledge base and evaluation set written | 50+ entries, gap list, 40+ labelled questions |
 | M2 | Hybrid retrieval and its evaluation | Metrics table comparing all 4 modes |
 | M3 | Single agent: RAG with confidence gate, in the CLI | Flow 1 and the escalation offer work |
 | M4 | Ticket adapter (SQLite, then Jira Cloud) with HITL | Flows 2 and 3 work end to end |
 | M5 | Supervisor with IT, HR and Ticket agents | Routing evaluation ≥ 90% |
-| M6 | Web chat and Agent View | Live graph, timeline and retrieval inspector |
-| M7 | Admin panel | Profiles, test connection, runtime settings, re-index |
-| M8 | Hardening, generation evaluation, README, diagram, demo recording | Submission checklist complete |
+| M6 | Authentication and roles | Google and email sign-in, sign-up with verification, three roles, rolling 24-hour limit enforced on the server |
+| M7 | Web chat and Agent View | Live graph, timeline and retrieval inspector, behind sign-in |
+| M8 | Admin panel | Profiles, test connection, runtime settings, re-index, user management and limits |
+| M9 | Hardening (SEC-1…8), generation evaluation, production deploy, README, diagram, demo recording | Security checklist passed on production. Submission checklist complete. |
 
 ## 12. Decisions
 
-All decided 2026-12-10.
+D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the same day for public hosting on Vercel. D4 is now the self-hosted Infinity service.
 
 | # | Topic | Decision |
 |---|---|---|
-| D1 | LLM | **Qwen 4 35B Q4** on the LiteLLM proxy (OpenAI-compatible). The proxy's model-group name goes in `LLM_MODEL` in `.env`; nothing is hard-coded. |
+| D1 | LLM | **Qwen 4 35B Q4**: LiteLLM model group **`Qwen4_35B_Q4`** (Qwen4-35B-A3B on two home-lab hosts), reached over the OpenAI-compatible API. The name is set in `LLM_MODEL`, not hard-coded. |
 | D2 | Ticket tracker | **Jira Cloud** through its REST API, authenticated with an API token from `.env`. A local SQLite tracker is kept for offline development and tests. |
 | D3 | Jira setup | A new project with key **`SD`**. The employee's email goes in the ticket description and in a local email → ticket index (TKT-5), so no custom field is needed. Category maps to a label (`it` / `hr`). |
-| D4 | Embeddings | Run **locally with FastEmbed** (dense, sparse and the re-ranker). No embedding calls go through LiteLLM. |
-| D5 | Admin settings | **Separate store.** `.env` supplies starting values and is never written by the app. Admin edits go to a git-ignored SQLite store with encrypted secrets, and they override `.env` (ADM-3). |
+| D4 | Embeddings | **Self-hosted Infinity** on ds5975wx (CPU): `BAAI/bge-base-en-v1.5` dense embeddings (768 dimensions) and the `BAAI/bge-reranker-base` cross-encoder, reached through Caddy on port 8443. BM25 sparse vectors are computed in the app. FastEmbed (same model family) is used for offline local development. |
+| D5 | Admin settings | **Separate store.** Environment variables (Vercel's in production, `.env` locally) supply starting values, and the app never writes them. Admin edits go to a settings table in the database with encrypted secrets, and they override the environment (ADM-3). |
 | D6 | Fictional company | **Northwind Labs**, 400 employees, US-based. Detailed policy values (leave days, payday and so on) are set while writing the KB in M1. |
 | D7 | Agent View access | Every user can see it. A **toggle** in the chat UI starts **on** (for demos). |
-| D8 | Hosting | **Laptop** for development. Deploying to the home lab next to LiteLLM is a stretch goal. |
+| D8 | Hosting | **Vercel**, internet-accessible. The LLM is reached through the reverse proxy on the internet-facing services server, which requires an API key. Laptop for local development. |
 | D9 | Python | **Python 3.12**, installed and managed with `uv`. |
 
-**Still to verify, in M0:** whether Qwen 4 35B Q4 supports native tool calling and JSON mode through the proxy. The "Test connection" check (ADM-2) detects this. If they aren't supported, the agents fall back to prompt-based structured output (NFR-6).
+### Open questions
+
+| # | Question | Proposed default |
+|---|---|---|
+| N1 | **Hosted database and auth:** Supabase (Postgres + Supabase Auth), or Neon through the Vercel Marketplace with a separate auth service? | Supabase for both. It covers Google sign-in, email verification and password reset, and you already have a Supabase connection. |
+| N2 | **Vector store:** Qdrant Cloud, or Postgres alone (pgvector for dense plus full-text search for sparse) to run one fewer service? | Qdrant Cloud free tier. It keeps the course's dense + sparse named-vector design. |
+| N3 | ~~Where do embeddings and the re-ranker run?~~ **Resolved 2026-12-10:** a self-hosted **Infinity** service in the `embed` container on ds5975wx (CPU), serving `BAAI/bge-base-en-v1.5` and `BAAI/bge-reranker-base`. It's exposed at `llm.cryptographicpartners.com:8443` behind a Caddy key (see DEP-9). Built and tested the same day. | — |
+| N4 | ~~Public access~~ **Resolved 2026-12-10:** sign-in is required (Google or email), with three roles: admin, unlimited, limited. | — |
+| N6 | **Email-and-password sign-up as well as Google,** or Google only? | Both. Google-only is simpler, but it would shut out reviewers without a Google account. |
+| N7 | **Limited role's allowance:** how many queries per rolling 24 hours? | 20, adjustable by the admin. |
+| N8 | **Who can sign up:** anyone on the internet, or only approved people (an allowlist of emails or domains, or admin approval)? | Anyone can sign up as `limited`. The admin can close sign-ups. |
+| N5 | **Proxy authentication:** is the API key you're configuring on the reverse proxy a Caddy-level key (a header Caddy checks before forwarding), or a LiteLLM virtual key passed through? | Both: Caddy checks an `X-Proxy-Key` header on a dedicated SmartDesk hostname, and LiteLLM checks a SmartDesk virtual key with the limits in LLM-2. |
+
+**Still to verify, in M0:** LiteLLM marks the `Qwen4_35B_Q4` group as supporting function calling. M0 confirms that native tool calls and JSON output work reliably through the proxy, measured with Test connection (ADM-2). If they don't, the agents fall back to prompt-based structured output (NFR-6).
 
 ## 13. Risks
 
@@ -304,6 +378,13 @@ All decided 2026-12-10.
 | The confidence threshold is badly tuned (too many or too few escalations) | Tune it on the labelled evaluation set, including gap topics. Expose it in the admin panel. |
 | Evaluation leakage inflates retrieval scores | Evaluation questions are written separately from the KB text and checked for overlap. |
 | Secrets leak through the admin UI or logs | Write-only key fields, masking, redaction in logs and traces. |
+| The public endpoint is abused (LLM capacity drained, ticket spam, prompt injection) | Access gate, rate limits, ticket caps, least-privilege Jira bot, and virtual-key limits (SEC-1…5, LLM-2). |
+| SmartDesk traffic crowds out other users of the shared model pool | The virtual key's parallel-request cap (LLM-2) and the session rate limits. |
+| The home lab or proxy goes down, taking the public site's answers with it | Offline message and health page (DEP-7). The demo recording is made while everything is healthy. |
+| Exposing the proxy to the internet widens the home lab's attack surface | A dedicated hostname that forwards only to LiteLLM's inference routes, key authentication at both Caddy and LiteLLM, a limited virtual key, and no admin routes exposed. |
+| The Vercel function is too large or too slow to start | Models live in the self-hosted Infinity service, not the function (DEP-8, DEP-9). |
+| Mass sign-ups drain the shared model pool | New accounts start `limited`, email sign-ups must verify, sign-up attempts are rate-limited, and the admin can close sign-ups (N8). |
+| Visitors type real personal data into a public demo | A demo banner, the SEC-3 limits on what lookups return, and 30-day retention (SEC-8). |
 
 ## Appendix A. Traceability to the capstone rubric
 
@@ -312,7 +393,7 @@ All decided 2026-12-10.
 | KB and RAG (25) | KB-1…6, RET-1…8, ANS-1…2 |
 | Ticket creation (20) | TKT-1…6 |
 | Ticket status (15) | STS-1…5 |
-| Orchestration (15) | ORC-1…7, ANS-4…5 |
+| Orchestration (15) | ORC-1…7, ANS-4…5, AUTH-5 |
 | Code and docs (15) | NFR-7, NFR-8, section 8 |
-| Robustness (10) | NFR-3, NFR-4, NFR-6, ORC-7 |
-| Bonus | RET-3…5, ORC-2, section 10, VIZ-*, ADM-*, ORC-8 |
+| Robustness (10) | NFR-3, NFR-4, NFR-6, ORC-7, DEP-7, LLM-4, SEC-2 |
+| Bonus | RET-3…5, ORC-2, section 10, VIZ-*, ADM-*, ORC-8, DEP-1 (deployed web app), AUTH-* and ROLE-* (accounts give each user a lasting identity) |
