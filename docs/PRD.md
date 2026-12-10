@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | v1.2.1 draft: adds sign-in (Google and email), three roles and a daily query limit; revised for public hosting on Vercel. Open questions in section 12. |
+| **Status** | v1.3 draft: adds an evaluation and monitoring API (section 6.11). v1.2 added sign-in (Google and email), three roles and a daily query limit, and public hosting on Vercel. Open questions in section 12. |
 | **Owner** | Patrick Clary |
 | **Last updated** | 2026-12-10 |
 | **Context** | Week 10 capstone, Applied Agentic AI program (IT and HR help desk agent) |
@@ -72,7 +72,7 @@ Users with the `limited` role are capped at the admin-set number of queries per 
 | Error handling and robustness | 10 | ✅ |
 | Bonus: hybrid search with a re-ranker | + | ✅ |
 | Bonus: IT and HR specialist sub-agents | + | ✅ |
-| Bonus: evaluation pipeline | + | ✅ |
+| Bonus: evaluation pipeline | + | ✅ (offline, and through an API for testing and monitoring the deployed app) |
 | Bonus: user-facing web app | + | ✅ (chat, Agent View, admin) |
 | Bonus: caching | + | Stretch |
 | Bonus: cross-session memory | + | Stretch |
@@ -221,7 +221,7 @@ SmartDesk is hosted on Vercel and reachable from the internet, so it has to be s
 |---|---|---|
 | AUTH-1 | **Sign-in page** with **"Continue with Google"** (OAuth) and email-and-password sign-in, plus a **sign-up** form. Email sign-ups must verify their address by email before they can use the app. | P0 |
 | AUTH-2 | Password reset by email for email-and-password accounts. Google accounts are managed by Google. | P0 |
-| AUTH-3 | **Everything requires sign-in** except the sign-in, sign-up and password-reset pages. That covers the chat, Agent View, the API, the SSE streams and the admin panel. The server checks the session on every request. | P0 |
+| AUTH-3 | **Everything requires sign-in** except the sign-in, sign-up and password-reset pages. That covers the chat, Agent View, the API, the SSE streams and the admin panel. The one exception is the evaluation API's service key (EVAL-7). The server checks the session on every request. | P0 |
 | AUTH-4 | Sessions use secure, HttpOnly cookies, expire after inactivity, and can be ended with **Sign out**. Disabling an account ends its sessions. | P0 |
 | AUTH-5 | The signed-in user's verified email is the identity used for tickets (TKT-1, STS-1) and is never taken from chat text. | P0 |
 | ROLE-1 | **Three roles:** `admin`, `unlimited`, `limited`. Every new sign-up is `limited`. Only an admin can change a role. | P0 |
@@ -232,6 +232,23 @@ SmartDesk is hosted on Vercel and reachable from the internet, so it has to be s
 | ROLE-6 | **Limit feedback:** users with the `limited` role see how many queries they have left. At the limit, the message box is disabled and shows when the next query becomes available. The server refuses over-limit requests with no LLM call, whatever the UI shows. | P0 |
 | ROLE-7 | **First admin:** emails listed in the `ADMIN_EMAILS` environment variable become admins when they first sign in. After that, admins manage roles in the panel. | P0 |
 | ROLE-8 | Roles and limits are enforced on the server for every request, and role changes take effect on the user's next request. | P0 |
+
+### 6.11 Evaluation and monitoring API
+
+The evaluation in section 10 must also run against the deployed system, not only on a laptop. The same API, run on a schedule, is the monitoring: a quality regression, a model change or an outage shows up as a failed run.
+
+| ID | Requirement | Pri |
+|---|---|---|
+| EVAL-1 | **One scorer:** a single scoring module (`eval/`) is used by the offline CLI (M2) and by the API, so metrics are computed the same way everywhere. It scores retrieval (Hit Rate@4, MRR), the gate's decision (answer or escalate), routing, and faithfulness (LLM judge). | P1 |
+| EVAL-2 | **Suites live in the repo:** test question sets are version-controlled in `eval/suites/`. `full` is the KB-5 set (40+ answerable questions and 10+ gap-topic questions) plus the 30+ routing cases. `smoke` is 10–15 cases covering IT, HR, gap topics, a ticket draft and a status lookup. The API runs only suites and cases that exist in the deployed build, so it can't be used to send arbitrary prompts. | P1 |
+| EVAL-3 | **Runs:** `POST /api/eval/runs` opens a run for a suite. It records the git commit, the deployment, the model and a snapshot of the runtime settings, and can override the retrieval mode (RET-8) for that run only, so the four-mode comparison can run against production. `POST /api/eval/runs/{id}/finish` computes the summary against the section 10 targets. `GET /api/eval/runs` and `GET /api/eval/runs/{id}` return results. Runs and per-case results are stored in Postgres. | P1 |
+| EVAL-4 | **Score a case:** `POST /api/eval/runs/{id}/cases` takes up to 5 case IDs from the run's suite and runs each through the same code path as chat (supervisor, agents, retrieval, gate). It returns, and stores, the route, the retrieved documents with their scores, the gate's decision, the answer, the per-case scores and the timings. Small batches keep each call inside the function's maximum duration (DEP-6). | P1 |
+| EVAL-5 | **The runner lives outside Vercel:** the loop over a suite runs as `make eval-remote` from a laptop and as a scheduled GitHub Actions workflow. Each calls the API batch by batch, with at most 2 requests in flight. | P1 |
+| EVAL-6 | **No side effects:** evaluation traffic uses a dry-run ticket backend, so drafts and confirmations are scored but nothing is written to Jira or the email → ticket index. It is tagged as evaluation, kept out of users' trace history, and never counts toward any user's query allowance. | P0 |
+| EVAL-7 | **Access:** the `admin` role, or an evaluation service key (`EVAL_API_KEY`) sent in a request header and compared in constant time. The key is stored only as a Vercel environment variable and a GitHub Actions secret, and it works only on `/api/eval/*`; this is the one exception to AUTH-3. Evaluation requests have their own rate limit, and the admin can switch the evaluation API off. | P0 |
+| EVAL-8 | **Shared model pool:** evaluation calls use the SmartDesk virtual key and its caps (LLM-2), so they can't take more than SmartDesk's share. The faithfulness judge's calls count too. The smoke suite runs once a night at an off-peak hour. The full suite runs on demand and before each production deploy. | P1 |
+| EVAL-9 | **Monitoring:** a run fails if a metric misses its section 10 target, falls more than a set margin below the last full run on production, or if cases error (home lab offline, key expired). Failing cases are retried once before the run is marked failed, to absorb LLM-judge noise. A failed scheduled run fails its GitHub Actions workflow, which notifies the owner, and is flagged on the admin health page (ADM-7). | P1 |
+| EVAL-10 | **Admin view:** the admin panel lists runs with their metrics against the targets, shows the trend over time, and opens any case to see its route, documents, answer and scores. | P1 |
 
 ---
 
@@ -245,7 +262,7 @@ SmartDesk is hosted on Vercel and reachable from the internet, so it has to be s
 | NFR-4 | **Secrets:** no secrets in code or git. In production they live in Vercel environment variables; locally in a git-ignored `.env`. `.env.example` documents every variable. Secrets saved from the admin panel are encrypted in the database (ADM-3). |
 | NFR-5 | **No paid model APIs:** the LLM, embeddings and the re-ranker are all self-hosted. Hosted services stay on free tiers. Local development can run fully offline with FastEmbed, the SQLite tracker and a local Qdrant. |
 | NFR-6 | **Model robustness:** a quantized local model may produce invalid tool calls or JSON. Structured outputs are validated, invalid ones get one repair retry, and then the agent falls back safely (routes to a clarifying question; never creates a ticket). |
-| NFR-7 | **Code quality:** modular packages (`agents/`, `retrieval/`, `tickets/`, `api/`, `ui/`, `admin/`), type hints, lint-clean, unit tests for tools and routing, at least one end-to-end test per main flow using a fake LLM. |
+| NFR-7 | **Code quality:** modular packages (`agents/`, `retrieval/`, `tickets/`, `api/`, `ui/`, `admin/`, `eval/`), type hints, lint-clean, unit tests for tools and routing, at least one end-to-end test per main flow using a fake LLM. |
 | NFR-8 | **Setup:** locally, clone → `uv sync` → copy `.env` → `make ingest` → `make run` in under 10 minutes. In production, link the repo to Vercel, set the environment variables and push to `main`. The README documents both. |
 
 ## 8. Architecture
@@ -325,7 +342,7 @@ flowchart LR
 | Routing accuracy on a labelled intent set (30+) | ≥ 90% |
 | Ticket flow: tickets created without confirmation | 0 |
 
-Results are written to `eval/results/` and summarized in the README with a comparison table.
+The offline CLI writes results to `eval/results/`, and the README summarizes them in a comparison table. Against the deployed app, the same scorer runs through the evaluation API (section 6.11): the full suite on demand and before each production deploy, and the smoke suite nightly as monitoring. Run history and trends are in the admin panel.
 
 ## 11. Milestones
 
@@ -333,14 +350,14 @@ Results are written to `eval/results/` and summarized in the README with a compa
 |---|---|---|
 | M0 | Repo, PRD approved, local environment, and a **skeleton deployed to Vercel** that reaches LiteLLM through the proxy with the SmartDesk keys | Test connection passes locally and from Vercel. Tool calling, session affinity, thinking toggle, round-trip latency and function size are measured and recorded. |
 | M1 | Knowledge base and evaluation set written | 50+ entries, gap list, 40+ labelled questions |
-| M2 | Hybrid retrieval and its evaluation | Metrics table comparing all 4 modes |
+| M2 | Hybrid retrieval and its evaluation | Metrics table comparing all 4 modes, produced by the shared scorer (EVAL-1) |
 | M3 | Single agent: RAG with confidence gate, in the CLI | Flow 1 and the escalation offer work |
 | M4 | Ticket adapter (SQLite, then Jira Cloud) with HITL | Flows 2 and 3 work end to end |
 | M5 | Supervisor with IT, HR and Ticket agents | Routing evaluation ≥ 90% |
 | M6 | Authentication and roles | Google and email sign-in, sign-up with verification, three roles, rolling 24-hour limit enforced on the server |
 | M7 | Web chat and Agent View | Live graph, timeline and retrieval inspector, behind sign-in |
 | M8 | Admin panel | Profiles, test connection, runtime settings, re-index, user management and limits |
-| M9 | Hardening (SEC-1…8), generation evaluation, production deploy, README, diagram, demo recording | Security checklist passed on production. Submission checklist complete. |
+| M9 | Hardening (SEC-1…8), generation evaluation, evaluation API and nightly smoke run (EVAL-1…10), production deploy, README, diagram, demo recording | Security checklist passed on production. Full suite meets its targets on production, and the nightly smoke workflow passes. Submission checklist complete. |
 
 ## 12. Decisions
 
@@ -371,6 +388,8 @@ D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the sa
 | N8 | **Who can sign up:** anyone on the internet, or only approved people (an allowlist of emails or domains, or admin approval)? | Anyone can sign up as `limited`. The admin can close sign-ups. |
 | N5 | **Proxy authentication:** is the API key you're configuring on the reverse proxy a Caddy-level key (a header Caddy checks before forwarding), or a LiteLLM virtual key passed through? | Both: Caddy checks an `X-Proxy-Key` header on a dedicated SmartDesk hostname, and LiteLLM checks a SmartDesk virtual key with the limits in LLM-2. |
 
+| N9 | **Where the scheduled evaluation runner lives:** GitHub Actions, or a timer in the home lab? | GitHub Actions. It's next to the code, notifies on failure, and keeps working when the home lab is down, so an outage shows up as a failed run. |
+
 **Still to verify, in M0:** LiteLLM marks the `Qwen4_35B_Q4` group as supporting function calling. M0 confirms that native tool calls and JSON output work reliably through the proxy, measured with Test connection (ADM-2). If they don't, the agents fall back to prompt-based structured output (NFR-6).
 
 ## 13. Risks
@@ -381,6 +400,8 @@ D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the sa
 | Local inference latency makes the multi-agent hops feel slow | A single routing call. Stream tokens. Answer greetings and small talk without the LLM where possible. |
 | The confidence threshold is badly tuned (too many or too few escalations) | Tune it on the labelled evaluation set, including gap topics. Expose it in the admin panel. |
 | Evaluation leakage inflates retrieval scores | Evaluation questions are written separately from the KB text and checked for overlap. |
+| The evaluation API becomes a way into the app or a way to spam tickets | A key that works only on `/api/eval/*`, suites fixed in the deployed build, its own rate limit, an admin off switch, and a dry-run ticket backend (EVAL-2, EVAL-6, EVAL-7). |
+| Nightly runs give false alarms because LLM-judge scores vary | Fail on a set margin rather than any drop, retry failing cases once, and compare against the last full run (EVAL-9). |
 | Secrets leak through the admin UI or logs | Write-only key fields, masking, redaction in logs and traces. |
 | The public endpoint is abused (LLM capacity drained, ticket spam, prompt injection) | Access gate, rate limits, ticket caps, least-privilege Jira bot, and virtual-key limits (SEC-1…5, LLM-2). |
 | SmartDesk traffic crowds out other users of the shared model pool | The virtual key's parallel-request cap (LLM-2) and the session rate limits. |
@@ -400,4 +421,4 @@ D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the sa
 | Orchestration (15) | ORC-1…7, ANS-4…5, AUTH-5 |
 | Code and docs (15) | NFR-7, NFR-8, section 8 |
 | Robustness (10) | NFR-3, NFR-4, NFR-6, ORC-7, DEP-7, LLM-4, SEC-2 |
-| Bonus | RET-3…5, ORC-2, section 10, VIZ-*, ADM-*, ORC-8, DEP-1 (deployed web app), AUTH-* and ROLE-* (accounts give each user a lasting identity) |
+| Bonus | RET-3…5, ORC-2, section 10, EVAL-* (evaluation pipeline), VIZ-*, ADM-*, ORC-8, DEP-1 (deployed web app), AUTH-* and ROLE-* (accounts give each user a lasting identity) |
