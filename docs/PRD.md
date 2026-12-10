@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | v1.2 draft: adds sign-in (Google and email), three roles and a daily query limit; revised for public hosting on Vercel. Open questions in section 12. |
+| **Status** | v1.2.1 draft: adds sign-in (Google and email), three roles and a daily query limit; revised for public hosting on Vercel. Open questions in section 12. |
 | **Owner** | Patrick Clary |
 | **Last updated** | 2026-12-10 |
 | **Context** | Week 10 capstone, Applied Agentic AI program (IT and HR help desk agent) |
@@ -18,7 +18,7 @@ On top of the capstone's core requirements, this build has three goals of its ow
 1. **Hybrid retrieval with measured gains.** Dense and sparse search, fused and re-ranked, with an evaluation that shows hybrid beating either method alone.
 2. **A visible multi-agent system.** A supervisor and specialist agents, plus a live **Agent View** that shows which agent is working, what it called and what it retrieved.
 3. **Runs on a self-hosted model.** The LLM is **Qwen 4 35B (Q4 quantization)** behind the user's LiteLLM proxy. Its connection settings can be managed from an **admin panel**.
-4. **Public, hosted and signed-in.** The app runs on **Vercel** and is reachable from the internet. Users sign in (Google or email) and have one of three roles: **admin**, **unlimited user** or **limited user**. It calls the home-lab LLM through the reverse proxy on the internet-facing services server, authenticated with an API key.
+4. **Public, hosted and signed-in.** The app runs on **Vercel** and is reachable from the internet. Users sign in (Google or email), and each account has one of three roles: **admin**, **unlimited** or **limited**.
 
 ## 2. Problem
 
@@ -28,12 +28,16 @@ SmartDesk sits between the employee and the support team. It resolves what the d
 
 ## 3. Users
 
-| User | Needs |
-|---|---|
-| **User (limited or unlimited role)** | Signs in, then gets quick, correct answers, a painless way to raise a ticket and a way to check on it later. Limited users have a daily query allowance; unlimited users don't. |
-| **Support agent (IT or HR)** | Tickets that arrive with a clear title, description, category, priority and the employee's email. |
-| **Administrator (admin role)** | Everything a user can do, plus: configure the LLM connection, retrieval thresholds and ticket backend; manage users, roles and query limits; re-index the knowledge base; see whether everything is healthy. |
-| **Reviewer / demo audience** | See *how* the system reached an answer: which agent, which tools, which documents. |
+Users are the people who use SmartDesk. Roles (`admin`, `unlimited`, `limited`) are access levels assigned to user accounts; they aren't users themselves (section 6.10). An admin assigns each account its role.
+
+| User | Needs | Role |
+|---|---|---|
+| **Employee** | Quick, correct answers. A painless way to raise a ticket. A way to check on it later. | `limited` or `unlimited` |
+| **Support agent (IT or HR)** | Tickets that arrive with a clear title, description, category, priority and the employee's email. When using SmartDesk, the same chat, ticket and Agent View functions as employees. | `limited` or `unlimited` |
+| **Reviewer / demo audience** | See *how* the system reached an answer: which agent, which tools, which documents. | `limited` or `unlimited` |
+| **Administrator** | Everything the other users can do, plus: configure the LLM connection, retrieval thresholds and ticket backend; manage accounts, roles and query limits; re-index the knowledge base; see whether everything is healthy. | `admin` |
+
+Users with the `limited` role are capped at the admin-set number of queries per rolling 24 hours. Users with the `unlimited` role have no cap. Both have every app function (ROLE-3, ROLE-4).
 
 ## 4. Goals and non-goals
 
@@ -221,11 +225,11 @@ SmartDesk is hosted on Vercel and reachable from the internet, so it has to be s
 | AUTH-4 | Sessions use secure, HttpOnly cookies, expire after inactivity, and can be ended with **Sign out**. Disabling an account ends its sessions. | P0 |
 | AUTH-5 | The signed-in user's verified email is the identity used for tickets (TKT-1, STS-1) and is never taken from chat text. | P0 |
 | ROLE-1 | **Three roles:** `admin`, `unlimited`, `limited`. Every new sign-up is `limited`. Only an admin can change a role. | P0 |
-| ROLE-2 | **Admin:** all app functions with no query limit, plus the admin panel (section 6.8). | P0 |
-| ROLE-3 | **Unlimited user:** all app functions (chat, KB answers, ticket creation and status, Agent View) with no daily query limit. | P0 |
-| ROLE-4 | **Limited user:** all the same app functions, but at most **N queries in any rolling 24-hour period**. N is set by the admin (default 20, see N7). | P0 |
+| ROLE-2 | **`admin` role:** all app functions with no query limit, plus the admin panel (section 6.8). | P0 |
+| ROLE-3 | **`unlimited` role** (any employee, support agent or reviewer account): all app functions (chat, KB answers, ticket creation and status, Agent View) with no daily query limit. | P0 |
+| ROLE-4 | **`limited` role** (any employee, support agent or reviewer account): all the same app functions, but at most **N queries in any rolling 24-hour period**. N is set by the admin (default 20, see N7). | P0 |
 | ROLE-5 | **What counts as a query:** each message the user sends that the assistant processes. Messages refused because of the limit don't count. A user who hits the limit while a ticket is waiting for confirmation can still answer that confirmation, so a ticket is never left half-done. | P0 |
-| ROLE-6 | **Limit feedback:** limited users see how many queries they have left. At the limit, the message box is disabled and shows when the next query becomes available. The server refuses over-limit requests with no LLM call, whatever the UI shows. | P0 |
+| ROLE-6 | **Limit feedback:** users with the `limited` role see how many queries they have left. At the limit, the message box is disabled and shows when the next query becomes available. The server refuses over-limit requests with no LLM call, whatever the UI shows. | P0 |
 | ROLE-7 | **First admin:** emails listed in the `ADMIN_EMAILS` environment variable become admins when they first sign in. After that, admins manage roles in the panel. | P0 |
 | ROLE-8 | Roles and limits are enforced on the server for every request, and role changes take effect on the user's next request. | P0 |
 
@@ -306,7 +310,7 @@ flowchart LR
 1. **Answered from the KB.** "How do I set up MFA?" → Supervisor routes to the IT agent → KB search (hybrid) → gate passes → grounded answer with citations. The Agent View shows Supervisor → IT agent → KB search → answer, and the retrieval inspector lists the chunks.
 2. **Escalated to a ticket.** "My monitor keeps flickering." → IT agent → KB search → gate fails (low re-ranker score) → "I don't have a guide for that; shall I open an IT ticket?" → yes → Ticket agent drafts the ticket with the signed-in user's email → shows it for confirmation → yes → creates it → "Ticket IT-0042 created: [link]".
 3. **Status, several tickets.** "Any update on my tickets?" → Ticket agent looks up tickets by the signed-in user's email → lists 3 tickets → "the VPN one" → shows status and the latest comment.
-4. **Limited user reaches the limit.** A limited user signs in with Google, asks questions, and the counter shows "3 left today". After the 20th query the message box is disabled with "Your next query is available at 14:05". An admin promotes them to unlimited in the panel, and their next message goes through.
+4. **A user with the limited role reaches the limit.** An employee with the `limited` role signs in with Google, asks questions, and the counter shows "3 left today". After the 20th query the message box is disabled with "Your next query is available at 14:05". An admin promotes them to unlimited in the panel, and their next message goes through.
 5. **Admin switches model.** The admin opens the panel → adds a profile → Test connection → makes it active → the next chat turn uses the new model, and the Agent View shows its name.
 
 ## 10. Evaluation plan and success metrics

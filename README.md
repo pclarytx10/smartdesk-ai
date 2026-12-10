@@ -11,7 +11,7 @@ A first-line IT and HR help desk agent for employees. SmartDesk answers common q
 - **Check ticket status.** Looks up an employee's tickets by email and reports status and updates.
 - **Specialist agents.** A supervisor routes each request to IT, HR or ticketing specialist agents.
 - **Agent visualization.** A live view that shows which agent is working, which tools it calls and which documents it retrieved.
-- **Sign-in and roles.** Sign up with Google or email. Three roles: admin, unlimited user and limited user. Limited users get a set number of queries per rolling 24 hours.
+- **Sign-in and roles.** Sign up with Google or email. Each account (employee, support agent or reviewer) has a role: admin, unlimited or limited. Accounts with the limited role get a set number of queries per rolling 24 hours.
 - **Admin panel.** Manage the LLM connection (endpoint, model, key), users, roles, query limits and other runtime settings without editing code.
 
 ## LLM
