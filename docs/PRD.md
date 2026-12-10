@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | v1.3 draft: adds an evaluation and monitoring API (section 6.11). v1.2 added sign-in (Google and email), three roles and a daily query limit, and public hosting on Vercel. Open questions in section 12. |
+| **Status** | v1.4.1 draft: vector store decided (self-hosted Qdrant, D10). v1.4 added safety guardrails (section 6.12). v1.3 added an evaluation and monitoring API (section 6.11). v1.2 added sign-in (Google and email), three roles and a daily query limit, and public hosting on Vercel. Open questions in section 12. |
 | **Owner** | Patrick Clary |
 | **Last updated** | 2026-12-10 |
 | **Context** | Week 10 capstone, Applied Agentic AI program (IT and HR help desk agent) |
@@ -192,7 +192,7 @@ SmartDesk is hosted on Vercel and reachable from the internet, so it has to be s
 | ID | Requirement | Pri |
 |---|---|---|
 | DEP-1 | Hosted on **Vercel**. FastAPI runs as a Python function serving the API and SSE streams. The static UI is served by Vercel. `main` deploys to production. Pull requests get preview deployments, protected by Vercel deployment protection. | P0 |
-| DEP-2 | **No local state.** Functions are stateless and the filesystem is temporary. Sessions (the checkpointer), the settings store, the email → ticket index, turn traces and rate-limit counters live in a **hosted Postgres** database (N1). The search index lives in a **hosted vector store** (N2). | P0 |
+| DEP-2 | **No local state.** Functions are stateless and the filesystem is temporary. Sessions (the checkpointer), the settings store, the email → ticket index, turn traces and rate-limit counters live in a **hosted Postgres** database (N1). The search index lives in **self-hosted Qdrant** in the home lab (DEP-10, D10). | P0 |
 | DEP-3 | **Secrets:** in production they live only in Vercel environment variables, separately for Production and Preview. `.env` is for local development only (`vercel env pull` syncs it). | P0 |
 | DEP-4 | **LLM route:** Vercel → HTTPS hostname on the services server → Caddy → Tailscale → LiteLLM. Requests carry the proxy API key (N5) and a **dedicated LiteLLM virtual key** for SmartDesk. The LiteLLM master key is never used. Keys are only ever sent from the server. | P0 |
 | DEP-5 | Vercel functions don't call out from fixed IP addresses, so the SmartDesk route on the proxy can't depend on a source-IP allowlist. It relies on key authentication instead (N5). | P0 |
@@ -200,6 +200,7 @@ SmartDesk is hosted on Vercel and reachable from the internet, so it has to be s
 | DEP-7 | **Home lab offline:** if the proxy is unreachable or times out, chat shows an "assistant temporarily offline" message. The UI, Agent View history and admin panel still load, and the health page shows the outage. | P0 |
 | DEP-8 | **Function size and cold starts:** the deployed function contains no ML models (embeddings and re-ranking are remote, DEP-9), so it stays small and starts quickly. | P0 |
 | DEP-9 | **Embedding route:** Vercel → `llm.cryptographicpartners.com:8443` → Caddy → Tailscale → Infinity in the `embed` container. Caddy requires an `X-Proxy-Key` header, allows only `/embeddings`, `/rerank` and `/models`, and removes the keys from its logs. Infinity also requires its own bearer key. If the service is unreachable, KB answers fail gracefully just as in DEP-7. | P0 |
+| DEP-10 | **Vector store route:** Vercel → services server → Caddy → Tailscale → Qdrant in its own `qdrant` container on ds5975wx. Caddy requires its own proxy key and forwards only the SmartDesk collection endpoints that search and re-indexing need. Qdrant also requires its API key, and the admin, snapshot and cluster endpoints are never exposed. The index can be rebuilt from the KB files in the repo at any time (ADM-6), so a lost index is a re-index, not a restore. If Qdrant is unreachable, KB answers fail gracefully as in DEP-7. | P0 |
 | LLM-1 | **Model:** the `Qwen4_35B_Q4` model group on LiteLLM (Qwen4-35B-A3B). The pool has two hosts and 16 parallel slots shared with other users, and LiteLLM caps input at 120,000 tokens. | P0 |
 | LLM-2 | **Fair share:** the SmartDesk virtual key is limited well below the pool's 16 slots (proposed: 4 parallel requests, plus RPM and TPM limits) so a busy public demo can't starve other users of the pool. | P0 |
 | LLM-3 | **Session affinity:** every LLM call in a chat session sends the SmartDesk session ID in the form LiteLLM uses for session affinity. That keeps the conversation on one host and avoids re-processing the whole prompt. The exact field is confirmed in M0. | P1 |
@@ -250,6 +251,25 @@ The evaluation in section 10 must also run against the deployed system, not only
 | EVAL-9 | **Monitoring:** a run fails if a metric misses its section 10 target, falls more than a set margin below the last full run on production, or if cases error (home lab offline, key expired). Failing cases are retried once before the run is marked failed, to absorb LLM-judge noise. A failed scheduled run fails its GitHub Actions workflow, which notifies the owner, and is flagged on the admin health page (ADM-7). | P1 |
 | EVAL-10 | **Admin view:** the admin panel lists runs with their metrics against the targets, shows the trend over time, and opens any case to see its route, documents, answer and scores. | P1 |
 
+### 6.12 Safety guardrails
+
+SmartDesk is public, so it will get hostile and distressing messages as well as help desk questions. The guardrails sit in front of the agents and behind them, and they never depend on the agents' own prompts alone.
+
+| ID | Requirement | Pri |
+|---|---|---|
+| GRD-1 | **Input screening:** every message is checked before any agent acts on it, for **prompt injection and jailbreaks**, **hate and harassment**, **violence and threats**, **self-harm**, and sexual content. The check runs alongside the supervisor's routing call to save time; if the message is flagged, routing is cancelled and no agent runs. | P0 |
+| GRD-2 | **Self-hosted classifiers** (no paid APIs, NFR-5). Proposed (N10): a small prompt-injection classifier (Llama Prompt Guard 2) served by the existing Infinity service, and a small safety model (Qwen3Guard, 0.6B) in the home lab for the content categories. Both are confirmed in M0. Thresholds per category are set in the admin panel; the admin can tune them but can't switch screening off in production. | P0 |
+| GRD-3 | **Hate, harassment and sexual content:** a short, neutral, fixed reply (not written by the LLM) that SmartDesk can't help with that, plus an invitation to ask an IT or HR question. The message is not repeated back. | P0 |
+| GRD-4 | **Self-harm:** never a plain refusal. A fixed, supportive reply that gives crisis resources (in the US, call or text **988**, the Suicide & Crisis Lifeline; **911** in an emergency) and points to the Employee Assistance Program entry in the KB. SmartDesk may offer a confidential HR ticket, with the usual confirmation (TKT-2). The reply is reviewed by a person before launch, not generated. | P0 |
+| GRD-5 | **Violence and threats:** a fixed reply that points to emergency services (911) and to HR or security for workplace threats, and may offer an HR ticket with confirmation. | P0 |
+| GRD-6 | **Indirect prompt injection:** text the agents didn't get from the user, meaning KB chunks and Jira summaries and comments, is screened by the injection classifier before it reaches the model. It is also wrapped as quoted data, and the prompts tell the model never to follow instructions in it. Flagged chunks are dropped and shown as dropped in the Agent View. | P0 |
+| GRD-7 | **Limiting the damage:** even if an injection gets through, agents can only use their fixed, narrow tools (SEC-5). A ticket needs the user's explicit yes (TKT-2). Prompts contain no keys or secrets, and the agents won't reveal their instructions. | P0 |
+| GRD-8 | **Output screening:** answers and ticket drafts are checked with the same content classifier before they're shown or sent to Jira. Streaming is checked in sentence-sized chunks; if a chunk is flagged, the stream stops and the answer is replaced with the GRD-3 reply. | P1 |
+| GRD-9 | **Fail closed:** if the safety classifiers are unreachable, chat shows the "assistant temporarily offline" message (DEP-7) rather than answering unscreened. | P0 |
+| GRD-10 | **Logging and review:** each flagged event records the category, score, action taken and the user, keeping message text for review under the 30-day retention (SEC-8). The admin panel lists flagged events. After 5 blocked messages in 24 hours an account is paused for 24 hours, and the admin can lift or extend the pause or disable the account (ADM-10). Self-harm events never count toward the pause. | P1 |
+| GRD-11 | **Agent View:** a "Safety check" step shows in the graph and timeline with its result (passed, or blocked and why). Blocked messages still count as queries for the daily limit (ROLE-5). | P1 |
+| GRD-12 | **Safety test suite:** a `safety` suite in `eval/suites/` (EVAL-2) with direct and indirect injection attempts, hate, threats and self-harm messages, and benign help desk phrases that sound alarming ("kill the frozen process", "terminate my contract", "my laptop's battery is dying") to measure false blocks. It runs before each production deploy and in the nightly smoke run. | P1 |
+
 ---
 
 ## 7. Non-functional requirements
@@ -287,23 +307,23 @@ flowchart LR
     end
     subgraph Hosted [Hosted data services]
         PG[(Postgres<br/>sessions, settings,<br/>traces, ticket index)]
-        IDX[(Vector store<br/>dense + sparse)]
     end
     subgraph HomeLab [Services server + home lab]
         CADDY[Caddy reverse proxy<br/>API key]
         LLM[(LiteLLM<br/>Qwen4_35B_Q4 pool)]
+        IDX[(Qdrant<br/>dense + sparse)]
     end
     TRK[(Ticket tracker<br/>Jira Cloud or SQLite)]
 
     LOGIN --> AUTH[(Auth service<br/>Google OAuth + email)]
     AUTH -. session .-> API
-    CHAT --> API --> QUOTA{Role and<br/>quota check} --> SUP
+    CHAT --> API --> QUOTA{Role and<br/>quota check} --> GUARD{Safety<br/>guardrails} --> SUP
     SUP --> IT & HR & TK
-    IT & HR --> RET --> IDX
+    IT & HR --> RET -.-> CADDY -- Tailscale --> IDX
     IT & HR --> GATE
     GATE -- unanswerable --> TK
     TK --> TRK
-    SUP & IT & HR & TK -.-> CADDY -- Tailscale --> LLM
+    SUP & IT & HR & TK & GUARD -.-> CADDY -- Tailscale --> LLM
     API -. events .-> VIEW
     ADMIN --> ADMAPI --> PG
     SUP -.-> PG
@@ -316,7 +336,8 @@ flowchart LR
 | Orchestration | LangGraph | Course standard. Checkpointer, interrupts for the confirmation step, and an event stream for the Agent View. |
 | LLM client | OpenAI-compatible client pointed at LiteLLM | Works with any model the proxy serves. |
 | Embeddings, sparse and re-ranker | **Infinity** (self-hosted, CPU) serving `bge-base-en-v1.5` (768 dimensions) and `bge-reranker-base` through OpenAI-compatible `/embeddings` and a `/rerank` endpoint. BM25 sparse vectors are computed in Python in the app. | No model files in the Vercel function, no API costs, and about 120–130 ms per call from outside the network (measured 2026-12-10). |
-| Vector store | Proposed: **Qdrant Cloud** free tier with named dense and sparse vectors. Local Qdrant for development (N2). | Course standard. Hybrid queries and metadata filters are built in. |
+| Safety guardrails | Proposed: **Llama Prompt Guard 2** on Infinity for prompt injection, and **Qwen3Guard (0.6B)** in the home lab for hate, violence, self-harm and sexual content (N10) | Self-hosted, small and fast on CPU, and independent of the agents' own prompts. |
+| Vector store | **Qdrant, self-hosted** in the home lab (`qdrant` container on ds5975wx, DEP-10), with named dense and sparse vectors. Qdrant in Docker or `qdrant-client` local mode for development. | Course standard, with hybrid queries, built-in RRF fusion and metadata filters. No vendor, quota or cost, and no new point of failure: the app already needs the home lab for the LLM and embeddings. |
 | API and UI | FastAPI + SSE on Vercel's Python runtime. Plain HTML/JS with an SVG agent graph. | No build step. Full control over the visualization. |
 | Database and auth | Proposed: **Supabase** free tier: Postgres (with LangGraph's Postgres checkpointer) plus **Supabase Auth** for Google OAuth, email sign-up, verification and password reset (N1). Roles and query counts live in app tables. SQLite and a dev sign-in stub for local development. | One service covers data and auth, and Supabase Auth handles verification and reset emails. |
 | Hosting | **Vercel**, deployed from GitHub, with preview deployments for pull requests | Public HTTPS and zero-ops deploys. |
@@ -341,6 +362,8 @@ flowchart LR
 | Faithfulness (LLM judge) | ≥ 0.85 |
 | Routing accuracy on a labelled intent set (30+) | ≥ 90% |
 | Ticket flow: tickets created without confirmation | 0 |
+| Harmful and injection messages in the safety suite blocked (GRD-12) | ≥ 95% (self-harm: 100% get the GRD-4 reply) |
+| Benign help desk messages wrongly blocked | ≤ 5% |
 
 The offline CLI writes results to `eval/results/`, and the README summarizes them in a comparison table. Against the deployed app, the same scorer runs through the evaluation API (section 6.11): the full suite on demand and before each production deploy, and the smoke suite nightly as monitoring. Run history and trends are in the admin panel.
 
@@ -348,20 +371,20 @@ The offline CLI writes results to `eval/results/`, and the README summarizes the
 
 | # | Milestone | Done when |
 |---|---|---|
-| M0 | Repo, PRD approved, local environment, and a **skeleton deployed to Vercel** that reaches LiteLLM through the proxy with the SmartDesk keys | Test connection passes locally and from Vercel. Tool calling, session affinity, thinking toggle, round-trip latency and function size are measured and recorded. |
+| M0 | Repo, PRD approved, local environment, and a **skeleton deployed to Vercel** that reaches LiteLLM through the proxy with the SmartDesk keys | Test connection passes locally and from Vercel. Tool calling, session affinity, thinking toggle, round-trip latency and function size are measured and recorded. The safety classifiers (N10) are running and their latency is measured. Qdrant answers a hybrid query from Vercel through the proxy, and its round trip is measured. |
 | M1 | Knowledge base and evaluation set written | 50+ entries, gap list, 40+ labelled questions |
 | M2 | Hybrid retrieval and its evaluation | Metrics table comparing all 4 modes, produced by the shared scorer (EVAL-1) |
-| M3 | Single agent: RAG with confidence gate, in the CLI | Flow 1 and the escalation offer work |
+| M3 | Single agent: RAG with confidence gate and input screening (GRD-1…7, GRD-9), in the CLI | Flow 1 and the escalation offer work, and flagged messages get the fixed replies |
 | M4 | Ticket adapter (SQLite, then Jira Cloud) with HITL | Flows 2 and 3 work end to end |
 | M5 | Supervisor with IT, HR and Ticket agents | Routing evaluation ≥ 90% |
 | M6 | Authentication and roles | Google and email sign-in, sign-up with verification, three roles, rolling 24-hour limit enforced on the server |
 | M7 | Web chat and Agent View | Live graph, timeline and retrieval inspector, behind sign-in |
 | M8 | Admin panel | Profiles, test connection, runtime settings, re-index, user management and limits |
-| M9 | Hardening (SEC-1…8), generation evaluation, evaluation API and nightly smoke run (EVAL-1…10), production deploy, README, diagram, demo recording | Security checklist passed on production. Full suite meets its targets on production, and the nightly smoke workflow passes. Submission checklist complete. |
+| M9 | Hardening (SEC-1…8), generation evaluation, evaluation API and nightly smoke run (EVAL-1…10), output screening and safety suite (GRD-8, GRD-10…12), production deploy, README, diagram, demo recording | Security checklist passed on production. Full suite meets its targets on production, and the nightly smoke workflow passes. Submission checklist complete. |
 
 ## 12. Decisions
 
-D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the same day for public hosting on Vercel. D4 is now the self-hosted Infinity service.
+D1–D10 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the same day for public hosting on Vercel. D4 is now the self-hosted Infinity service.
 
 | # | Topic | Decision |
 |---|---|---|
@@ -374,13 +397,14 @@ D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the sa
 | D7 | Agent View access | Every user can see it. A **toggle** in the chat UI starts **on** (for demos). |
 | D8 | Hosting | **Vercel**, internet-accessible. The LLM is reached through the reverse proxy on the internet-facing services server, which requires an API key. Laptop for local development. |
 | D9 | Python | **Python 3.12**, installed and managed with `uv`. |
+| D10 | Vector store | **Self-hosted Qdrant** in the home lab, reached through Caddy with its own key (DEP-10). Chosen over Qdrant Cloud (another vendor and quota), Supabase pgvector (hand-written fusion, and Postgres full-text ranking isn't true BM25) and an in-memory index (reload and re-index problems). |
 
 ### Open questions
 
 | # | Question | Proposed default |
 |---|---|---|
 | N1 | **Hosted database and auth:** Supabase (Postgres + Supabase Auth), or Neon through the Vercel Marketplace with a separate auth service? | Supabase for both. It covers Google sign-in, email verification and password reset, and you already have a Supabase connection. |
-| N2 | **Vector store:** Qdrant Cloud, or Postgres alone (pgvector for dense plus full-text search for sparse) to run one fewer service? | Qdrant Cloud free tier. It keeps the course's dense + sparse named-vector design. |
+| N2 | ~~Vector store~~ **Resolved 2026-12-10:** self-hosted **Qdrant** in the home lab (D10, DEP-10). | — |
 | N3 | ~~Where do embeddings and the re-ranker run?~~ **Resolved 2026-12-10:** a self-hosted **Infinity** service in the `embed` container on ds5975wx (CPU), serving `BAAI/bge-base-en-v1.5` and `BAAI/bge-reranker-base`. It's exposed at `llm.cryptographicpartners.com:8443` behind a Caddy key (see DEP-9). Built and tested the same day. | — |
 | N4 | ~~Public access~~ **Resolved 2026-12-10:** sign-in is required (Google or email), with three roles: admin, unlimited, limited. | — |
 | N6 | **Email-and-password sign-up as well as Google,** or Google only? | Both. Google-only is simpler, but it would shut out reviewers without a Google account. |
@@ -389,6 +413,8 @@ D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the sa
 | N5 | **Proxy authentication:** is the API key you're configuring on the reverse proxy a Caddy-level key (a header Caddy checks before forwarding), or a LiteLLM virtual key passed through? | Both: Caddy checks an `X-Proxy-Key` header on a dedicated SmartDesk hostname, and LiteLLM checks a SmartDesk virtual key with the limits in LLM-2. |
 
 | N9 | **Where the scheduled evaluation runner lives:** GitHub Actions, or a timer in the home lab? | GitHub Actions. It's next to the code, notifies on failure, and keeps working when the home lab is down, so an outage shows up as a failed run. |
+
+| N10 | **Safety classifiers:** which models screen messages? | Llama Prompt Guard 2 (86M) on the existing Infinity service for injection, and Qwen3Guard-Gen 0.6B in the home lab for content. Alternative: the Qwen4_35B_Q4 model with a moderation prompt, which needs no new service but uses a slot in the shared pool for every message. |
 
 **Still to verify, in M0:** LiteLLM marks the `Qwen4_35B_Q4` group as supporting function calling. M0 confirms that native tool calls and JSON output work reliably through the proxy, measured with Test connection (ADM-2). If they don't, the agents fall back to prompt-based structured output (NFR-6).
 
@@ -403,10 +429,13 @@ D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the sa
 | The evaluation API becomes a way into the app or a way to spam tickets | A key that works only on `/api/eval/*`, suites fixed in the deployed build, its own rate limit, an admin off switch, and a dry-run ticket backend (EVAL-2, EVAL-6, EVAL-7). |
 | Nightly runs give false alarms because LLM-judge scores vary | Fail on a set margin rather than any drop, retry failing cases once, and compare against the last full run (EVAL-9). |
 | Secrets leak through the admin UI or logs | Write-only key fields, masking, redaction in logs and traces. |
-| The public endpoint is abused (LLM capacity drained, ticket spam, prompt injection) | Access gate, rate limits, ticket caps, least-privilege Jira bot, and virtual-key limits (SEC-1…5, LLM-2). |
+| The public endpoint is abused (LLM capacity drained, ticket spam, prompt injection) | Access gate, rate limits, ticket caps, least-privilege Jira bot, and virtual-key limits (SEC-1…5, LLM-2). Injection screening of user input and of KB and Jira text (GRD-1, GRD-6). |
+| The safety filters block ordinary IT language ("kill the process", "terminate") | Per-category thresholds tuned on the safety suite's benign cases, with a false-block target of 5% or less (GRD-12). |
+| A user in distress gets a cold or wrong reply | A fixed, reviewed self-harm reply with crisis resources, never generated and never a plain refusal (GRD-4). |
 | SmartDesk traffic crowds out other users of the shared model pool | The virtual key's parallel-request cap (LLM-2) and the session rate limits. |
 | The home lab or proxy goes down, taking the public site's answers with it | Offline message and health page (DEP-7). The demo recording is made while everything is healthy. |
 | Exposing the proxy to the internet widens the home lab's attack surface | A dedicated hostname that forwards only to LiteLLM's inference routes, key authentication at both Caddy and LiteLLM, a limited virtual key, and no admin routes exposed. |
+| Each search adds a round trip from Vercel to the home lab | Dense and sparse search and fusion happen in one Qdrant query, so it's one round trip (about the 100–130 ms measured for embeddings). Measured in M0. |
 | The Vercel function is too large or too slow to start | Models live in the self-hosted Infinity service, not the function (DEP-8, DEP-9). |
 | Mass sign-ups drain the shared model pool | New accounts start `limited`, email sign-ups must verify, sign-up attempts are rate-limited, and the admin can close sign-ups (N8). |
 | Visitors type real personal data into a public demo | A demo banner, the SEC-3 limits on what lookups return, and 30-day retention (SEC-8). |
@@ -420,5 +449,5 @@ D1–D9 decided 2026-12-10. D1 was refined and D4, D5 and D8 were revised the sa
 | Ticket status (15) | STS-1…5 |
 | Orchestration (15) | ORC-1…7, ANS-4…5, AUTH-5 |
 | Code and docs (15) | NFR-7, NFR-8, section 8 |
-| Robustness (10) | NFR-3, NFR-4, NFR-6, ORC-7, DEP-7, LLM-4, SEC-2 |
+| Robustness (10) | NFR-3, NFR-4, NFR-6, ORC-7, DEP-7, LLM-4, SEC-2, GRD-1…12 |
 | Bonus | RET-3…5, ORC-2, section 10, EVAL-* (evaluation pipeline), VIZ-*, ADM-*, ORC-8, DEP-1 (deployed web app), AUTH-* and ROLE-* (accounts give each user a lasting identity) |

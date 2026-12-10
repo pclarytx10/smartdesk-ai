@@ -2,7 +2,7 @@
 
 A first-line IT and HR help desk agent for employees. SmartDesk answers common questions from a company knowledge base, opens a support ticket when it can't answer, and lets employees check the status of tickets they've raised.
 
-> **Status:** PRD v1.3 in review ([docs/PRD.md](docs/PRD.md)). No application code yet.
+> **Status:** PRD v1.4.1 in review ([docs/PRD.md](docs/PRD.md)). No application code yet.
 
 ## What it will do
 
@@ -12,6 +12,7 @@ A first-line IT and HR help desk agent for employees. SmartDesk answers common q
 - **Specialist agents.** A supervisor routes each request to IT, HR or ticketing specialist agents.
 - **Agent visualization.** A live view that shows which agent is working, which tools it calls and which documents it retrieved.
 - **Sign-in and roles.** Sign up with Google or email. Each account (employee, support agent or reviewer) has a role: admin, unlimited or limited. Accounts with the limited role get a set number of queries per rolling 24 hours.
+- **Safety guardrails.** Self-hosted classifiers screen messages, retrieved text and answers for prompt injection, hate, violence and self-harm. Distress gets a supportive reply with crisis resources, not a refusal.
 - **Evaluation and monitoring.** Labelled question sets run against the deployed app through an evaluation API, on demand and nightly, to catch regressions and outages.
 - **Admin panel.** Manage the LLM connection (endpoint, model, key), users, roles, query limits and other runtime settings without editing code.
 
