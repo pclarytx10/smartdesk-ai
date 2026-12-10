@@ -2,7 +2,7 @@
 
 A first-line IT and HR help desk agent for employees. SmartDesk answers common questions from a company knowledge base, opens a support ticket when it can't answer, and lets employees check the status of tickets they've raised.
 
-> **Status:** planning. The product requirements are being written in [docs/PRD.md](docs/PRD.md). No application code yet.
+> **Status:** PRD approved ([docs/PRD.md](docs/PRD.md)). Build starting; no application code yet.
 
 ## What it will do
 
@@ -15,7 +15,7 @@ A first-line IT and HR help desk agent for employees. SmartDesk answers common q
 
 ## LLM
 
-SmartDesk is built to run against a self-hosted model behind a [LiteLLM](https://docs.litellm.ai/) proxy, using its OpenAI-compatible API. Connection details go in a local `.env` file, which is never committed. See [.env.example](.env.example).
+SmartDesk runs against **Qwen 4 35B (Q4)**, self-hosted behind a [LiteLLM](https://docs.litellm.ai/) proxy, using its OpenAI-compatible API. Tickets go to **Jira Cloud**, with a local SQLite tracker for offline development. Connection details go in a local `.env` file, which is never committed. See [.env.example](.env.example).
 
 ## Repository layout
 
