@@ -63,6 +63,58 @@ flowchart LR
 | Data and sign-in | **Supabase** (Postgres and Auth) | Accounts, roles and query counts; sessions, settings, traces and evaluation results. Google or email sign-in. |
 | Tickets | **Jira Cloud** | Tickets in a dedicated project, created by a least-privilege bot account. A local SQLite tracker is used for offline development. |
 
+### Agent routing
+
+Every message passes the account checks and safety screening, then the supervisor hands it to one specialist. Safety screening runs alongside the supervisor's routing call, so it adds little delay.
+
+```mermaid
+flowchart TD
+    M[User message] --> C{Signed in, role and<br/>daily allowance OK?}
+    C -- no --> X[Polite refusal, no LLM call]
+    C -- yes --> SAFE{Safety screening}
+    SAFE -- flagged --> F[Fixed reply<br/>self-harm gets crisis resources]
+    SAFE -- passed --> SUP{Supervisor<br/>classifies the request}
+    SUP -- IT question --> IT[IT agent]
+    SUP -- HR question --> HR[HR agent]
+    SUP -- new ticket or status --> TK[Ticket agent]
+    SUP -- small talk or out of scope --> SM[Brief reply, no retrieval]
+    IT --> KB[Knowledge base search]
+    HR --> KB
+    KB --> GATE{Enough to answer?}
+    GATE -- yes --> ANS[Answer with citations]
+    GATE -- no --> OFFER[Offer a ticket]
+    OFFER -- user accepts --> TK
+    TK -- new ticket --> DRAFT[Draft the ticket]
+    DRAFT --> CONF{User confirms?}
+    CONF -- yes --> JIRA[(Ticket created in Jira)]
+    CONF -- no or edit --> DRAFT
+    TK -- status --> STATUS[Look up the user's tickets<br/>by signed-in email]
+```
+
+### Retrieval flow
+
+Dense search finds passages with the same meaning; sparse (BM25) search finds exact terms such as product names and form numbers. Qdrant runs both and fuses them in a single query, and a cross-encoder re-ranks what's left.
+
+```mermaid
+flowchart LR
+    Q[Question] --> EMB[Embed the question<br/>768-dim dense vector]
+    Q --> BM[BM25 sparse<br/>query vector]
+    subgraph QD [Qdrant: one hybrid query, filtered to IT or HR]
+        D[Dense search<br/>top 20]
+        S[Sparse search<br/>top 20]
+        RRF[Reciprocal rank fusion<br/>k = 60]
+    end
+    EMB --> D
+    BM --> S
+    D --> RRF
+    S --> RRF
+    RRF --> RR[Cross-encoder re-rank]
+    RR --> TOP[Keep the best 4]
+    TOP --> G{Confidence gate}
+    G -- passes --> A[Answer with citations]
+    G -- no chunks, low score<br/>or judged insufficient --> E[Offer a ticket]
+```
+
 ### How a question is answered
 
 1. The browser sends the message to the app, which checks the user's session, role and daily allowance.
